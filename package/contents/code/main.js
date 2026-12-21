@@ -32,7 +32,11 @@ class AnimatedTiling {
         effects.windowAdded.connect((window) => this.manage(window));
         effect.configChanged.connect(() => this.loadConfig());
         effect.animationEnded.connect((window, id) => {
-            if (window.hkAnimation === id) delete window.hkAnimation;
+            if (!window.hkAnimation) return;
+            // KWin can report 0 for each part of a group. Only accept that
+            // signal after the current animation's deadline in case it is stale.
+            const groupEnded = id === 0 && Date.now() >= window.hkVisual.end;
+            if (groupEnded || id === window.hkAnimation) delete window.hkAnimation;
         });
         effects.stackingOrder.forEach((window) => this.manage(window));
         this.loadConfig();
@@ -151,7 +155,8 @@ class AnimatedTiling {
     run(window, duration, animations, from, to) {
         this.snap(window);
         window.hkAnimation = animate({ window, duration, animations });
-        window.hkVisual = { from: rect(from), to: rect(to), start: Date.now(), end: Date.now() + duration };
+        const start = Date.now();
+        window.hkVisual = { from: rect(from), to: rect(to), start, end: start + duration };
     }
 
     // Whether KWin is still animating the window. Its animations start on the

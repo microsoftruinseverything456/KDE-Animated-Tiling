@@ -380,6 +380,29 @@ Deno.test("once an animation has finished, the next resize cross-fades again", (
     assertEquals(faded(animations), 2);
 });
 
+Deno.test("a completion without a usable ID releases the cross-fade guard", () => withClock((advance) => {
+    const { fx, animations, effect } = load();
+    const a = makeWindow("A", LEFT);
+    retile(fx, a, LEFT, TOP);
+    advance(animations[0].duration + 15);
+    effect.animationEnded.emit(a, 0);
+    retile(fx, a, TOP, RIGHT);
+    assertEquals(faded(animations), 2);
+}));
+
+Deno.test("a late completion cannot clear a replacement animation", () => withClock((advance) => {
+    const { fx, animations, effect } = load();
+    const a = makeWindow("A", LEFT);
+    retile(fx, a, LEFT, RIGHT);
+    advance(100);
+    retile(fx, a, RIGHT, LEFT);
+    advance(100);
+    effect.animationEnded.emit(a, 0);
+    retile(fx, a, LEFT, TOP);
+    assertEquals(faded(animations), 0);
+    assertEquals(displayedEdges(animations[2]), [54.6875, 554.6875]);
+}));
+
 Deno.test("a resize in an animation's last frames, before KWin ends it, does not cross-fade", () => {
     // KWin starts an animation on the next frame, so it ends a little after
     // our clock says: a cross-fade started then makes the window flash.
