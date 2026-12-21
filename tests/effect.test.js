@@ -275,6 +275,31 @@ Deno.test("a re-tile that arrives in two parts animates from where the window wa
     assertEquals(move.from.value2, 25.5, "and from the old place, not the in-between one");
 }));
 
+Deno.test("a staged resize continues from the displayed move despite rounding", () => withClock((advance) => {
+    const { fx, animations, cancelled } = load();
+    const a = makeWindow("A", LEFT);
+    const rounded = { ...RIGHT, x: 500.4 };
+    retile(fx, a, LEFT, RIGHT);
+    advance(20);
+    retile(fx, a, RIGHT, rounded);
+    assertEquals(cancelled, [], "rounding alone keeps the move running");
+    advance(80);
+    retile(fx, a, rounded, TOP);
+    assertEquals(cancelled, [1]);
+    assertEquals(animations.map(types), [[EFFECT.Translation], [EFFECT.Translation, EFFECT.Size]]);
+    assertEquals(displayedEdges(animations[1]), [437.5, 937.5]);
+}));
+
+Deno.test("a completed move is not replayed by a second geometry update", () => withClock((advance) => {
+    const { fx, animations, effect } = load({}, [], 0.5);
+    const a = makeWindow("A", LEFT);
+    retile(fx, a, LEFT, RIGHT);
+    advance(animations[0].duration + 10);
+    effect.animationEnded.emit(a, a.hkAnimation);
+    retile(fx, a, RIGHT, TOP);
+    assertEquals(displayedEdges(animations[1]), [500, 1000]);
+}));
+
 // Runs `fn` with the clock stopped at 1000ms; `fn` is given a way to move it on.
 function withClock(fn) {
     const real = Date.now;
@@ -290,16 +315,27 @@ function withClock(fn) {
 Deno.test("a half moved across and quickly back animates back from where it is", () => {
     // Meta+Right on the left half, then Meta+Left half way through.
     withClock((advance) => {
-        const { fx, animations } = load();
+        const { fx, animations, cancelled } = load();
         const a = makeWindow("A", LEFT);
         retile(fx, a, LEFT, RIGHT);
         advance(100);                               // half of 200ms: 87.5% there (ease out cubic)
         retile(fx, a, RIGHT, LEFT);
         assertEquals(animations.length, 2, "the way back animates too");
+        assertEquals(cancelled, [1], "the original move is cancelled exactly once");
         const back = animations[1].animations.find((x) => x.type === EFFECT.Translation);
         assertEquals(back.from.value1, 437.5, "from where it was drawn, 437.5px across");
     });
 });
+
+Deno.test("a new target at the displayed position stops the previous move", () => withClock((advance) => {
+    const { fx, animations, cancelled } = load();
+    const a = makeWindow("A", LEFT);
+    retile(fx, a, LEFT, RIGHT);
+    advance(100); // Halfway through OutCubic, the left edge is at 437.5.
+    retile(fx, a, RIGHT, { ...LEFT, x: 437.9 });
+    assertEquals(cancelled, [1]);
+    assertEquals(animations.length, 1, "no replacement for a sub-pixel difference");
+}));
 
 Deno.test("interrupting an edge slide moves on from where the window is drawn", () => {
     // Top-right corner, Meta+Left (the top half: the left edge slides out),
@@ -476,4 +512,13 @@ Deno.test("with Plasma's Maximize effect off, a window partly off screen animate
     retile(fx, a, { x: -400, y: 300, width: 900, height: 600 }, { x: 0, y: 0, width: 1536, height: 914.4 });
     assertEquals(animations.length, 1);
     assertEquals(types(animations[0]).includes(EFFECT.Translation), true);
+});
+
+Deno.test("fullscreen transitions remain KWin's responsibility", () => {
+    const { fx, animations } = load();
+    const a = makeWindow("A", LEFT);
+    fx.manage(a);
+    a.windowFullScreenChanged.emit(a);
+    retile(fx, a, LEFT, MAXIMIZED);
+    assertEquals(animations.length, 0);
 });

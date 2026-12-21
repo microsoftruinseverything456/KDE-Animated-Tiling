@@ -165,8 +165,10 @@ class AnimatedTiling {
     // Where the window is drawn part way through its animation, if it is.
     visualRect(window) {
         const v = window.hkVisual;
-        if (!window.hkAnimation || !v || Date.now() >= v.end) return null;
-        const p = ease(Math.min(1, (Date.now() - v.start) / Math.max(1, v.end - v.start)));
+        if (!window.hkAnimation || !v) return null;
+        const now = Date.now();
+        if (now >= v.end) return null;
+        const p = ease((now - v.start) / (v.end - v.start));
         const mix = (k) => v.from[k] + (v.to[k] - v.from[k]) * p;
         return { x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
     }
@@ -224,8 +226,11 @@ class AnimatedTiling {
         const to = window.geometry;
         if (maximize === "skip" || sameRect(changedFrom, to)) return;      // sub-pixel rounding: carry on
         if (this.userResizing || Date.now() - this.userResizeEnded < 150) return this.snap(window);
-        // Interrupted: carry on from where it is drawn, as a plain move/resize.
+
+        // Ignore rounding of an unchanged target above. A new target at the
+        // displayed position must stop the previous animation instead.
         const visual = this.visualRect(window);
+        if (visual && sameRect(visual, to)) return this.snap(window);
         const interrupting = this.animating(window);
         const from = visual || changedFrom;
         if (!this.onScreen(from) || !this.onScreen(to)) return this.snap(window);
@@ -243,9 +248,7 @@ class AnimatedTiling {
             const edge = this.slideDuration > 0 && this.grownEdge(from, to);
             if (edge) return this.slide(window, from, edge);
         }
-        const moved = !near(from.x, to.x) || !near(from.y, to.y);
         const resized = !near(from.width, to.width) || !near(from.height, to.height);
-        if (!moved && !resized) return;
         const animations = this.moveAndResize(from, to);
         // Fade old contents into new ones, so a growing window is not just
         // stretched. Not when interrupting, even in an animation's last frames:
