@@ -32,7 +32,11 @@ class AnimatedTiling {
         effects.windowAdded.connect((window) => this.manage(window));
         effect.configChanged.connect(() => this.loadConfig());
         effect.animationEnded.connect((window, id) => {
-            if (window.hkAnimation === id) delete window.hkAnimation;
+            if (!window.hkAnimation) return;
+            // KWin can report 0 for each part of a group. Only accept that
+            // signal after the current animation's deadline in case it is stale.
+            const groupEnded = id === 0 && Date.now() >= window.hkVisual.end;
+            if (groupEnded || id === window.hkAnimation) delete window.hkAnimation;
         });
         effects.stackingOrder.forEach((window) => this.manage(window));
         this.loadConfig();
@@ -123,7 +127,7 @@ class AnimatedTiling {
         return !s || (g.x < s.x + s.width && s.x < g.x + g.width && g.y < s.y + s.height && s.y < g.y + g.height);
     }
 
-    // A split nudged a little, far edges kept: snaps, as the app does.
+    // A small divider adjustment keeps the outer edges fixed.
     isSplitNudge(o, n) {
         return (near(o.x, n.x) || near(o.x + o.width, n.x + n.width)) &&
             (near(o.y, n.y) || near(o.y + o.height, n.y + n.height)) &&
@@ -151,7 +155,8 @@ class AnimatedTiling {
     run(window, duration, animations, from, to) {
         this.snap(window);
         window.hkAnimation = animate({ window, duration, animations });
-        window.hkVisual = { from: rect(from), to: rect(to), start: Date.now(), end: Date.now() + duration };
+        const start = Date.now();
+        window.hkVisual = { from: rect(from), to: rect(to), start, end: start + duration };
     }
 
     // Whether KWin is still animating the window. Its animations start on the
@@ -165,8 +170,10 @@ class AnimatedTiling {
     // Where the window is drawn part way through its animation, if it is.
     visualRect(window) {
         const v = window.hkVisual;
-        if (!window.hkAnimation || !v || Date.now() >= v.end) return null;
-        const p = ease(Math.min(1, (Date.now() - v.start) / Math.max(1, v.end - v.start)));
+        if (!window.hkAnimation || !v) return null;
+        const now = Date.now();
+        if (now >= v.end) return null;
+        const p = ease((now - v.start) / (v.end - v.start));
         const mix = (k) => v.from[k] + (v.to[k] - v.from[k]) * p;
         return { x: mix("x"), y: mix("y"), width: mix("width"), height: mix("height") };
     }
@@ -224,8 +231,11 @@ class AnimatedTiling {
         const to = window.geometry;
         if (maximize === "skip" || sameRect(changedFrom, to)) return;      // sub-pixel rounding: carry on
         if (this.userResizing || Date.now() - this.userResizeEnded < 150) return this.snap(window);
-        // Interrupted: carry on from where it is drawn, as a plain move/resize.
+
+        // Ignore rounding of an unchanged target above. A new target at the
+        // displayed position must stop the previous animation instead.
         const visual = this.visualRect(window);
+        if (visual && sameRect(visual, to)) return this.snap(window);
         const interrupting = this.animating(window);
         const from = visual || changedFrom;
         if (!this.onScreen(from) || !this.onScreen(to)) return this.snap(window);
@@ -235,13 +245,15 @@ class AnimatedTiling {
             return this.run(window, Math.min(this.duration, Math.max(60, Math.round(3 * dist))), this.moveAndResize(from, to), from, to);
         }
         if (!visual) {
+            // A growing tile also matches grownEdge. Handle the split first
+            // so both neighbours resize together without a clip or cross-fade.
+            if (this.isSplitNudge(from, to)) {
+                return this.run(window, this.duration, this.moveAndResize(from, to), from, to);
+            }
             const edge = this.slideDuration > 0 && this.grownEdge(from, to);
             if (edge) return this.slide(window, from, edge);
-            if (this.isSplitNudge(from, to)) return this.snap(window);
         }
-        const moved = !near(from.x, to.x) || !near(from.y, to.y);
         const resized = !near(from.width, to.width) || !near(from.height, to.height);
-        if (!moved && !resized) return;
         const animations = this.moveAndResize(from, to);
         // Fade old contents into new ones, so a growing window is not just
         // stretched. Not when interrupting, even in an animation's last frames:
