@@ -123,7 +123,7 @@ class AnimatedTiling {
         return !s || (g.x < s.x + s.width && s.x < g.x + g.width && g.y < s.y + s.height && s.y < g.y + g.height);
     }
 
-    // A split nudged a little, far edges kept: snaps, as the app does.
+    // A small divider adjustment keeps the outer edges fixed.
     isSplitNudge(o, n) {
         return (near(o.x, n.x) || near(o.x + o.width, n.x + n.width)) &&
             (near(o.y, n.y) || near(o.y + o.height, n.y + n.height)) &&
@@ -235,9 +235,13 @@ class AnimatedTiling {
             return this.run(window, Math.min(this.duration, Math.max(60, Math.round(3 * dist))), this.moveAndResize(from, to), from, to);
         }
         if (!visual) {
+            // A growing tile also matches grownEdge. Handle the split first
+            // so both neighbours resize together without a clip or cross-fade.
+            if (this.isSplitNudge(from, to)) {
+                return this.run(window, this.duration, this.moveAndResize(from, to), from, to);
+            }
             const edge = this.slideDuration > 0 && this.grownEdge(from, to);
             if (edge) return this.slide(window, from, edge);
-            if (this.isSplitNudge(from, to)) return this.snap(window);
         }
         const moved = !near(from.x, to.x) || !near(from.y, to.y);
         const resized = !near(from.width, to.width) || !near(from.height, to.height);

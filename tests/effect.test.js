@@ -99,14 +99,6 @@ Deno.test("a later batch may cross-fade again", () => {
     assertEquals(faded(animations), 3, "the next batch starts its own count");
 });
 
-Deno.test("a divider slide clips instead of resizing the picture", () => {
-    const { fx, animations } = load();
-    const w = makeWindow("A", { x: 0, y: 0, width: 520, height: 900 });
-    fx.onFrameGeometryChanged(w, { x: 0, y: 0, width: 500, height: 900 });
-    assertEquals(animations.length, 1);
-    assertEquals(types(animations[0]), [EFFECT.Clip], "the edge is uncovered, nothing is scaled or faded");
-});
-
 Deno.test("a top edge growing upwards carries the contents with it", () => {
     // Meta+Up on a bottom-left quarter: the left half, grown upwards. The
     // contents already sit at the top, so they slide up with the edge rather
@@ -152,6 +144,14 @@ Deno.test("rounding a moment later leaves the animation running", () => {
     assertEquals(cancelled.length, 0, "the first one is not cancelled");
 });
 
+Deno.test("fractional rounding of the far edge keeps a divider resize symmetric", () => {
+    const { fx, animations } = load();
+    const before = { x: 0, y: 522.4, width: 945, height: 502 };
+    const after = { ...before, y: 547, height: 477 };
+    retile(fx, makeWindow("A", before), before, after);
+    assertEquals(animations.map(types), [[EFFECT.Translation, EFFECT.Size]]);
+});
+
 Deno.test("a quarter tile widening to a half leaves the window beside it alone", () => {
     // Meta+Right on a top-left quarter: Plasma makes it the top half and
     // never touches the top-right window, which must not be clipped away.
@@ -177,18 +177,78 @@ function panelChange(fx) {
 
 const durationOf = (spec) => spec.duration;
 
-Deno.test("a small divider nudge between stacked windows still snaps", () => {
-    // The lower window loses 25px at the top, its bottom edge kept.
-    const { fx, animations } = load({}, [], 15);
-    retile(fx, makeWindow("C", { x: 965, y: 547, width: 945, height: 498 }),
-           { x: 965, y: 522, width: 945, height: 523 }, { x: 965, y: 547, width: 945, height: 498 });
-    assertEquals(animations.length, 0, "nothing animates");
+// Reconstruct both edges from the centre translation and size sent to KWin.
+function displayedEdges(spec, axis = "x", t = 0) {
+    const [move, size] = spec.animations;
+    const { x, y, width, height } = spec.window.geometry;
+    const target = axis === "x" ? x + width / 2 : y + height / 2;
+    const key = axis === "x" ? "value1" : "value2";
+    const interpolate = ({ from, to }) => to[key] + (from[key] - to[key]) * (1 - t) ** 3;
+    const center = target + interpolate(move);
+    const half = interpolate(size) / 2;
+    return [center - half, center + half];
+}
+
+for (const axis of ["x", "y"]) {
+    Deno.test(`divider moves on ${axis} preserve the gap and outside edges`, () => {
+        const tile = (start, end) => axis === "x"
+            ? { ...LEFT, x: start, width: end - start }
+            : { ...TOP, y: start, height: end - start };
+        const split = 610.4, gap = 18, end = 1536;
+        for (const delta of [-46.4, 46.4]) {
+            const { fx, animations } = load({}, [], 0.5);
+            const first = tile(0, split);
+            const second = tile(split + gap, end);
+            retile(fx, makeWindow("A", first), first, tile(0, split + delta));
+            retile(fx, makeWindow("B", second), second, tile(split + delta + gap, end));
+            assertEquals(animations.map(durationOf), [100, 100]);
+            for (const spec of animations) {
+                assertEquals(types(spec), [EFFECT.Translation, EFFECT.Size]);
+                assertEquals(spec.animations.map((a) => a.curve), [CURVES.OutCubic, CURVES.OutCubic]);
+            }
+            const [a, b] = animations;
+            for (let frame = 0; frame <= 24; ++frame) {
+                const t = frame / 24;
+                const [start, near] = displayedEdges(a, axis, t);
+                const [far, finish] = displayedEdges(b, axis, t);
+                const expected = split + delta * (1 - (1 - t) ** 3);
+                assertEquals(Math.abs(near - expected) < 1e-8, true, "divider position");
+                assertEquals(Math.abs(far - near - gap) < 1e-8, true, "tile gap");
+                assertEquals(Math.abs(start) + Math.abs(finish - end) < 1e-8, true, "outside edges");
+            }
+        }
+    });
+}
+
+Deno.test("reversing a divider starts both tiles at their displayed edges", () => withClock((advance) => {
+    const { fx, animations } = load();
+    const a = makeWindow("A", LEFT);
+    const b = makeWindow("B", RIGHT);
+    const wider = { ...LEFT, width: 540 };
+    const narrower = { ...RIGHT, x: 540, width: 460 };
+    retile(fx, a, LEFT, wider);
+    retile(fx, b, RIGHT, narrower);
+    advance(animations[0].duration / 2);
+    retile(fx, b, narrower, RIGHT);
+    retile(fx, a, wider, LEFT);
+    assertEquals(animations.length, 4);
+    assertEquals(displayedEdges(animations[2]), [535, 1000]);
+    assertEquals(displayedEdges(animations[3]), [0, 535]);
+}));
+
+Deno.test("swapping equal tiles remains a pure translation", () => {
+    const { fx, animations } = load();
+    retile(fx, makeWindow("A", LEFT), LEFT, RIGHT);
+    retile(fx, makeWindow("B", RIGHT), RIGHT, LEFT);
+    assertEquals(animations.map(types), [[EFFECT.Translation], [EFFECT.Translation]]);
+    assertEquals(animations.map(durationOf), [200, 200]);
+    assertEquals(animations.map((s) => s.animations[0].from.value1), [-500, 500]);
 });
 
 Deno.test("after a panel change, the windows glide together, quickly and without a fade", () => {
     const { fx, animations } = load({}, [], 15);
     panelChange(fx);
-    // A only shrinks (top kept): on its own that would snap like a nudge.
+    // A only shrinks (top kept).
     retile(fx, makeWindow("A", LEFT), { x: 10, y: 10, width: 945, height: 1014 }, { x: 10, y: 10, width: 945, height: 980 });
     // C moves up and shrinks.
     retile(fx, makeWindow("C", LEFT), { x: 965, y: 522, width: 945, height: 502 }, { x: 965, y: 505, width: 945, height: 485 });
